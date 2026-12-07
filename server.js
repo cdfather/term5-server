@@ -1,10 +1,22 @@
+const http = require('http');
+const path = require('path');
 const { WebSocketServer } = require('ws');
 const fs = require('fs');
 const crypto = require('crypto');
 
 const PASSWORD = process.env.CHAT_PASS || '';
 const HOST_PASS = process.env.HOST_PASS || '';
-const wss = new WebSocketServer({ port: process.env.PORT || 8080 });
+
+const server = http.createServer((req, res) => {
+  fs.readFile(path.join(__dirname, 'index.html'), (err, data) => {
+    if (err) { res.writeHead(404); res.end('index.html yok'); return; }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(data);
+  });
+});
+const wss = new WebSocketServer({ server });
+server.listen(process.env.PORT || 8080);
+
 const colors = ['#ff5555','#50fa7b','#f1fa8c','#bd93f9','#ff79c6','#8be9fd','#ffb86c'];
 let n = 0;
 
