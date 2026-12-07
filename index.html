@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Term5">
+<title>Term5</title>
+<style>
+  html, body { margin: 0; background: #000; color: #eee; overflow: hidden;
+    font-family: Menlo, Consolas, monospace; }
+  #app { display: flex; flex-direction: column; height: 100vh; }
+  #out { flex: 1; overflow-y: auto; padding: 12px; padding-top: calc(12px + env(safe-area-inset-top));
+    font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+  #bar { display: flex; align-items: center; padding: 8px 12px;
+    padding-bottom: calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid #222; }
+  #bar span { color: #c4c4c4; margin-right: 6px; }
+  #in { flex: 1; background: #000; color: #fff; border: 0; outline: 0;
+    font-family: inherit; font-size: 16px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="out"></div>
+  <div id="bar"><span>&gt;</span>
+    <input id="in" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="send">
+  </div>
+</div>
+<script>
+const out = document.getElementById('out');
+const inp = document.getElementById('in');
+const app = document.getElementById('app');
+const DIM = '#c4c4c4', LIGHT = '#eeeeee';
+
+function fit() {
+  const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  app.style.height = h + 'px';
+  window.scrollTo(0, 0);
+  out.scrollTop = out.scrollHeight;
+}
+if (window.visualViewport) window.visualViewport.addEventListener('resize', fit);
+window.addEventListener('resize', fit);
+fit();
+
+function line(parts) {
+  const d = document.createElement('div');
+  parts.forEach(p => {
+    const e = document.createElement('span');
+    e.textContent = p[0];
+    if (p[1]) e.style.color = p[1];
+    if (p[2]) e.style.fontWeight = 'bold';
+    if (p[3]) e.style.fontSize = p[3];
+    d.appendChild(e);
+  });
+  out.appendChild(d);
+  out.scrollTop = out.scrollHeight;
+}
+const sys = t => line([['* ' + t, DIM]]);
+
+let ws = null, mode = 'idle', want = false, joined = false;
+let pass = null, name = null, token = null, nameSent = false;
+let lastId = 0, retry = 0, gen = 0, lostFor = -1;
+
+function setMode(m) {
+  mode = m;
+  inp.type = m === 'pass' ? 'password' : 'text';
+}
+function send(type, v) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type, v }));
+}
+function sendName(n) {
+  const o = { type: 'name', v: n };
+  if (token) o.token = token;
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(o));
+}
+
+function connect(first) {
+  if (first) {
+    want = true; retry = 0; pass = null; name = null; token = null;
+    joined = false; lastId = 0;
+    sys('Bağlanılıyor...');
+  }
+  const my = ++gen;
+  nameSent = false;
+  setMode('wait');
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+  ws.onmessage = e => { if (my === gen) handle(e.data); };
+  ws.onclose = () => { if (my === gen) lost(my, 'Bağlantı kapandı'); };
+}
+
+function lost(my, msg) {
+  if (lostFor === my) return;
+  lostFor = my;
+  ws = null;
+  if (!want || !joined) {
+    want = false;
+    sys(msg + '. Tekrar bağlanmak için connect yaz');
+    setMode('idle');
+    return;
+  }
+  retry++;
+  if (retry > 12) {
+    want = false;
+    sys('Bağlanılamadı, vazgeçildi. Tekrar bağlanmak için connect yaz');
+    setMode('idle');
+    return;
+  }
+  if (retry === 1) sys(msg + ', yeniden bağlanılıyor...');
+  setMode('wait');
+  setTimeout(() => { if (want && my === gen && !ws) connect(false); },
+    Math.min(3000 * retry, 15000));
+}
+
+function quit() {
+  want = false; gen++;
+  if (ws) ws.close();
+  ws = null; joined = false;
+  setMode('idle');
+  sys('Bağlantı kapatıldı. Tekrar bağlanmak için connect yaz');
+}
+
+function handle(text) {
+  let j; try { j = JSON.parse(text); } catch (e) { return; }
+  switch (j.type) {
+    case 'need_pass':
+      if (pass !== null) send('pass', pass); else { setMode('pass'); sys('Şifre:'); }
+      break;
+    case 'ask_name':
+      if (name && !nameSent) { nameSent = true; sendName(name); }
+      else { name = null; setMode('name'); sys('İsim:'); }
+      break;
+    case 'ready':
+      name = j.name || '';
+      token = j.token || null;
+      retry = 0;
+      setMode('chat');
+      if (joined) sys('Yeniden bağlandın');
+      else { joined = true; sys('Bağlandın. Çıkmak için /quit'); }
+      break;
+    case 'sys':
+      sys(j.text);
+      if (j.end) want = false;
+      break;
+    case 'chat': {
+      const id = j.id || 0;
+      if (id) { if (id <= lastId) return; lastId = id; }
+      const size = j.size || 0;
+      const sz = size === 2 ? '1.8em' : size === 1 ? '1.4em' : null;
+      line([
+        [j.time + ' ', DIM],
+        [j.name + ' ', j.color || '#fff', true],
+        [j.text, LIGHT, size > 0, sz]
+      ]);
+      break;
+    }
+    case 'pm': {
+      const from = j.dir === 'from';
+      const label = from ? j.name + ' -> sen ' : 'sen -> ' + j.name + ' ';
+      line([[j.time + ' ', DIM], [label, '#ff79c6', true], [j.text, LIGHT]]);
+      break;
+    }
+  }
+}
+
+function submit() {
+  const t = inp.value.trim();
+  inp.value = '';
+  if (!t) return;
+  if (mode !== 'pass' && mode !== 'name' && /^\/?clear$/i.test(t)) {
+    out.innerHTML = '';
+    return;
+  }
+  if (mode === 'idle') {
+    line([['> ' + t, LIGHT]]);
+    if (/^connect/i.test(t)) connect(true);
+    else sys('Bağlanmak için connect yaz');
+  } else if (mode === 'pass') { pass = t; send('pass', t); }
+  else if (mode === 'name') sendName(t);
+  else if (mode === 'chat') { if (t === '/quit') quit(); else send('msg', t); }
+  else if (mode === 'wait') { if (t === '/quit') quit(); else sys('Bağlantı bekleniyor. İptal için /quit'); }
+}
+
+inp.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); submit(); }
+});
+
+line([["Term5'e hoş geldin", '#ffffff', true, '1.4em']]);
+connect(true);
+</script>
+</body>
+</html>
